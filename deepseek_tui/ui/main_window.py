@@ -15,7 +15,7 @@ import sys
 from pathlib import Path
 from typing import Any
 
-from PySide6.QtCore import QProcess, Qt
+from PySide6.QtCore import Qt
 from PySide6.QtGui import QAction, QCloseEvent, QKeySequence, QShortcut
 from PySide6.QtWidgets import (
     QApplication,
@@ -31,10 +31,14 @@ from PySide6.QtWidgets import (
 from deepseek_tui.config import AppConfig, load_config, save_config
 from deepseek_tui.theme import get_stylesheet
 from deepseek_tui.ui.chat_panel import ChatPanel
+from deepseek_tui.ui.core_bridge import CoreBridge
 from deepseek_tui.ui.project_panel import ProjectPanel
 from deepseek_tui.ui.right_panel import RightPanel
 from deepseek_tui.ui.settings_dialog import SettingsDialog
 from deepseek_tui.ui.toolbar import TopToolbar
+
+
+RUN_APP_COMMAND = "python main.py"
 
 
 class MainWindow(QMainWindow):
@@ -54,18 +58,17 @@ class MainWindow(QMainWindow):
         self.setWindowTitle("DeepSeek TUI Workbench")
         self.resize(1480, 920)
         self.config: AppConfig = load_config()
-        self.current_cwd = str(Path.cwd())
+        self.current_cwd = ""
+        self._workspace_switching = False
         self.pending_patch_id = ""
         self.pending_plan = ""
-        self.pending_plan_request = ""
-
-        self.process = QProcess(self)
-        self.process.setProcessChannelMode(QProcess.SeparateChannels)
-        self.process.readyReadStandardOutput.connect(self._read_stdout)
-        self.process.readyReadStandardError.connect(self._read_stderr)
-        self.process.finished.connect(self._core_finished)
-        self._stdout_buffer = ""
-        self._stderr_buffer = ""
+        self._plan_executing = False
+        self._auto_accept_diff = False
+        self.core = CoreBridge(self)
+        self.core.event_received.connect(self._handle_event)
+        self.core.stderr_received.connect(self._handle_stderr)
+        self.core.invalid_stdout_received.connect(self._handle_invalid_stdout)
+        self.core.finished.connect(self._core_finished)
 
         self._setup_ui()
         self._setup_menu()
@@ -88,7 +91,10 @@ class MainWindow(QMainWindow):
 
         self.project_panel = ProjectPanel(self.current_cwd, self.config.model)
         self.project_panel.open_folder_clicked.connect(self.browse_cwd)
-        self.project_panel.refresh_clicked.connect(lambda: self._send({"type": "list_files"}))
+        self.project_panel.refresh_clicked.connect(self._refresh_files)
+        self.project_panel.file_open_requested.connect(
+            lambda path: self._send({"type": "read_file", "path": path})
+        )
 
         self.toolbar = TopToolbar(self.config.model, self.current_cwd)
         self.toolbar.model_changed.connect(self._model_changed)
@@ -100,6 +106,7 @@ class MainWindow(QMainWindow):
         self.chat_panel.stop_requested.connect(lambda: self._send({"type": "cancel"}))
         self.chat_panel.new_chat_requested.connect(self._on_new_chat)
         self.chat_panel.execute_plan_requested.connect(self._execute_pending_plan)
+        self.chat_panel.execute_mode_requested.connect(self._execute_pending_plan)
         self.chat_panel.revise_plan_requested.connect(lambda: self.right_panel.add_step("Plan revision requested", status="waiting"))
 
         center = QWidget()
@@ -110,8 +117,6 @@ class MainWindow(QMainWindow):
         center_layout.addWidget(self.chat_panel, 1)
 
         self.right_panel = RightPanel()
-        self.right_panel.save_requested.connect(self._save_current_file)
-        self.right_panel.reload_requested.connect(self._reload_current_file)
         self.right_panel.preview_change_requested.connect(self._preview_editor_change)
         self.right_panel.approve_command_requested.connect(self._send_approval)
         self.right_panel.apply_patch_requested.connect(
@@ -120,12 +125,14 @@ class MainWindow(QMainWindow):
         self.right_panel.discard_patch_requested.connect(
             lambda: self._send({"type": "discard_patch"})
         )
+        self.right_panel.run_app_requested.connect(self._run_app)
+        self.right_panel.auto_accept_toggled.connect(self._on_auto_accept_diff_toggled)
 
         root = QSplitter(Qt.Horizontal)
         root.addWidget(self.project_panel)
         root.addWidget(center)
         root.addWidget(self.right_panel)
-        root.setSizes([260, 640, 580])
+        root.setSizes([280, 720, 480])
         self.setCentralWidget(root)
 
         # 状态栏永久标签
@@ -207,13 +214,14 @@ class MainWindow(QMainWindow):
             args = ["--core"]
         else:
             args = [str(Path(__file__).resolve().parents[2] / "main.py"), "--core"]
-        self.process.start(program, args)
-        if not self.process.waitForStarted(5000):
+        if not self.core.start(program, args):
             self.chat_panel.append_role("System", "Failed to start core process.", "role_error")
             self._status_conn.setText("Core: failed")
             return
         self._status_conn.setText("Core: running")
         self._send({"type": "set_config", **self._runtime_config_payload()})
+        if self.current_cwd:
+            self._send({"type": "set_cwd", "cwd": self.current_cwd})
 
     def _runtime_config_payload(self) -> dict[str, Any]:
         """
@@ -244,19 +252,18 @@ class MainWindow(QMainWindow):
         参数:
             text (str): 用户从 chat_panel 提交的原始文本。
         返回值: 无
-        功能描述: 区分 slash 命令与普通对话，转发给 Core；普通对话先在聊天区追加 You 消息并禁用 Send。
+        功能描述: 区分 slash 命令与普通对话，转发给 Core。
         """
         if text.startswith("/"):
             self._send({"type": "slash_command", "text": text})
             return
         if mode == "plan":
             self.pending_plan = ""
-            self.pending_plan_request = text
             self.chat_panel.set_plan_ready(False)
             self.chat_panel.append_role("You", text, "role_user")
             self.chat_panel.set_busy(True)
             self.right_panel.add_step("Plan requested", text, "running")
-            self._send({"type": "slash_command", "text": f"/plan {text}"})
+            self._send({"type": "plan", "message": text})
             return
         self.chat_panel.append_role("You", text, "role_user")
         self.chat_panel.set_busy(True)
@@ -274,10 +281,14 @@ class MainWindow(QMainWindow):
         self._send({"type": "slash_command", "text": "/clear"})
         self.right_panel.append("chat cleared")
         self.pending_plan = ""
-        self.pending_plan_request = ""
+        self._plan_executing = False
         self.chat_panel.set_plan_ready(False)
         self.right_panel.step_tree.clear()
         self.right_panel.set_patch_enabled(False)
+
+    def _refresh_files(self) -> None:
+        self.project_panel.set_loading()
+        self._send({"type": "list_files"})
 
     def browse_cwd(self) -> None:
         """
@@ -320,44 +331,14 @@ class MainWindow(QMainWindow):
         返回值: 无
         功能描述: 将事件序列化为 JSONL 一行写入 Core 进程的 stdin。
         """
-        if self.process.state() != QProcess.Running:
+        if not self.core.send(payload):
             self.chat_panel.append_role("System", "Core process is not running.", "role_error")
-            return
-        self.process.write((json.dumps(payload, ensure_ascii=False) + "\n").encode("utf-8"))
 
-    def _read_stdout(self) -> None:
-        """
-        函数名: _read_stdout
-        参数: 无
-        返回值: 无
-        功能描述: 读取 Core stdout 并按行拆分解析 JSON 事件。
-        """
-        data = bytes(self.process.readAllStandardOutput()).decode("utf-8", errors="replace")
-        self._stdout_buffer += data
-        lines = self._stdout_buffer.split("\n")
-        self._stdout_buffer = lines.pop()
-        for line in lines:
-            if not line.strip():
-                continue
-            try:
-                self._handle_event(json.loads(line))
-            except json.JSONDecodeError:
-                self.chat_panel.append_role("System", line, "role_error")
+    def _handle_stderr(self, line: str) -> None:
+        self.chat_panel.append_role("System", line, "role_error")
 
-    def _read_stderr(self) -> None:
-        """
-        函数名: _read_stderr
-        参数: 无
-        返回值: 无
-        功能描述: 读取 Core stderr 内容，将其追加到聊天区作为错误信息。
-        """
-        data = bytes(self.process.readAllStandardError()).decode("utf-8", errors="replace")
-        self._stderr_buffer += data
-        lines = self._stderr_buffer.split("\n")
-        self._stderr_buffer = lines.pop()
-        for line in lines:
-            if line.strip():
-                self.chat_panel.append_role("System", line.strip(), "role_error")
+    def _handle_invalid_stdout(self, line: str) -> None:
+        self.chat_panel.append_role("System", line, "role_error")
 
     def _handle_event(self, event: dict[str, Any]) -> None:
         """
@@ -372,6 +353,8 @@ class MainWindow(QMainWindow):
             self._refresh_status(str(event.get("message", "")), event)
         elif event_type == "files":
             self.current_cwd = str(event.get("root", self.current_cwd))
+            self._workspace_switching = False
+            self.toolbar.set_cwd(self.current_cwd)
             self.project_panel.populate(self.current_cwd, list(event.get("files", [])))
             self._refresh_status("Files loaded")
             self.right_panel.add_step("Files indexed", f"{len(event.get('files', []))} items from {self.current_cwd}", "done")
@@ -406,7 +389,11 @@ class MainWindow(QMainWindow):
             self.chat_panel.set_busy(False)
             self._refresh_status("Ready")
             if str(event.get("mode", "")) == "execute":
-                self.right_panel.add_step("Assistant response completed", status="done")
+                if self._plan_executing:
+                    self._plan_executing = False
+                    self.right_panel.add_step("Plan execution completed", status="done", update_last="running")
+                else:
+                    self.right_panel.add_step("Assistant response completed", status="done", update_last="running")
         elif event_type == "command_pending":
             self.right_panel.approval.set_pending(event)
             self.right_panel.show_activity()
@@ -421,6 +408,7 @@ class MainWindow(QMainWindow):
             self.chat_panel.set_busy(False)
             self._refresh_status("Waiting for approval")
         elif event_type == "command_start":
+            self.right_panel.show_terminal()
             self.right_panel.append_output(f"$ {event.get('command', '')}")
             self.right_panel.add_step("Command started", str(event.get("command", "")), "running")
         elif event_type == "command_output":
@@ -429,16 +417,24 @@ class MainWindow(QMainWindow):
         elif event_type == "command_done":
             self.right_panel.append_output(f"[exit {event.get('returncode', '')}]")
             self.right_panel.approval.clear()
-            self.right_panel.add_step("Command finished", f"exit {event.get('returncode', '')}", "done")
+            self.right_panel.add_step("Command finished", f"exit {event.get('returncode', '')}", "done", update_last="running")
         elif event_type == "patch_preview":
             self.pending_patch_id = str(event.get("id", ""))
-            self.right_panel.show_diff(str(event.get("diff", "")))
-            self.right_panel.append(f"diff preview: {self.pending_patch_id or 'none'}")
-            self.right_panel.set_patch_enabled(True)
-            self.right_panel.add_step("Patch preview ready", str(event.get("instruction", "")), "waiting")
+            instruction = str(event.get("instruction", ""))
+            if self._auto_accept_diff and self.pending_patch_id:
+                self.right_panel.append(f"auto-accept diff: {self.pending_patch_id}")
+                self.right_panel.set_patch_enabled(False)
+                self.right_panel.add_step("Auto-accepting diff", instruction, "running")
+                self._send({"type": "apply_patch", "id": self.pending_patch_id})
+            else:
+                self.right_panel.show_diff(str(event.get("diff", "")))
+                self.right_panel.append(f"diff preview: {self.pending_patch_id or 'none'}")
+                self.right_panel.set_patch_enabled(True)
+                self.right_panel.add_step("Patch preview ready", instruction, "waiting")
         elif event_type == "patch_applied":
             self.pending_patch_id = ""
             self.right_panel.set_patch_enabled(False)
+            self.right_panel.clear_diff()
             self.right_panel.append(
                 f"patch applied: {', '.join(event.get('files', []))}"
             )
@@ -461,7 +457,7 @@ class MainWindow(QMainWindow):
             self.chat_panel.set_busy(False)
             self.chat_panel.set_plan_ready(True)
             self.right_panel.show_activity()
-            self.right_panel.add_step("Plan ready for confirmation", "Click Execute Plan to proceed, or Revise Plan to adjust.", "waiting")
+            self.right_panel.add_step("Plan ready — waiting for user confirmation", status="waiting")
         elif event_type == "tool_result":
             self.right_panel.add_step(
                 f"Tool completed: {event.get('name', '')}",
@@ -477,39 +473,50 @@ class MainWindow(QMainWindow):
                 "error",
             )
         elif event_type == "error":
+            if self._workspace_switching:
+                self._workspace_switching = False
             self.chat_panel.set_busy(False)
             self.chat_panel.end_stream()
             self.chat_panel.append_role("Error", str(event.get("message", "")), "role_error")
             self.right_panel.append(f"error: {event.get('message', '')}")
-            self.right_panel.add_step("Error", str(event.get("message", "")), "error")
+            self.right_panel.add_step("Error", str(event.get("message", "")), "error", update_last="running")
         else:
             self.right_panel.append(json.dumps(event, ensure_ascii=False))
 
-    def _save_current_file(self) -> None:
+    def _run_app(self) -> None:
         """
-        函数名: _save_current_file
+        函数名: _run_app
         参数: 无
         返回值: 无
-        功能描述: 保存编辑器当前文件，无打开文件时在活动日志提示。
+        功能描述: 通过 Core 子进程执行 python main.py 运行当前项目，
+                 并在活动面板中记录状态。
         """
-        if not self.right_panel.current_file:
-            self.right_panel.append("no file open")
+        self.right_panel.show_terminal()
+        if self._workspace_switching:
+            self.right_panel.add_step(
+                "Run App blocked",
+                "Wait until the new project files finish loading.",
+                "error",
+            )
             return
+        if not self.current_cwd:
+            self.right_panel.add_step("Run App blocked", "Open a project folder first.", "error")
+            return
+        self.right_panel.add_step("Running application...", f"{RUN_APP_COMMAND}\ncwd: {self.current_cwd}", "running")
         self._send({
-            "type": "save_file",
-            "path": self.right_panel.current_file,
-            "content": self.right_panel.editor_content(),
+            "type": "run_command",
+            "command": RUN_APP_COMMAND,
+            "purpose": "Run App",
         })
 
-    def _reload_current_file(self) -> None:
-        """
-        函数名: _reload_current_file
-        参数: 无
-        返回值: 无
-        功能描述: 重新加载编辑器当前打开的文件。
-        """
-        if self.right_panel.current_file:
-            self._send({"type": "read_file", "path": self.right_panel.current_file})
+    def _on_auto_accept_diff_toggled(self, enabled: bool) -> None:
+        self._auto_accept_diff = enabled
+        self.right_panel.append(f"auto accept diff: {'on' if enabled else 'off'}")
+        self.right_panel.add_step(
+            "Auto Accept Diff changed",
+            "Diff previews will be applied automatically." if enabled else "Diff previews require manual Apply Diff.",
+            "info",
+        )
 
     def _preview_editor_change(self) -> None:
         """
@@ -546,25 +553,14 @@ class MainWindow(QMainWindow):
         if not self.pending_plan:
             self.right_panel.add_step("No plan to execute", status="error")
             return
+        self._plan_executing = True
+        self.right_panel.add_step("Plan execution started", "The approved plan is now being executed.", "running", update_last="waiting")
         self.chat_panel.set_plan_ready(False)
         self.chat_panel.set_mode("execute")
         self.chat_panel.append_role("You", "Execute the approved plan.", "role_user")
         self.chat_panel.set_busy(True)
-        self.right_panel.add_step("Plan execution approved", "Executing the previously reviewed plan.", "running")
-        message = (
-            "The user approved this plan. Execute it now.\n\n"
-            "Original request:\n"
-            f"{self.pending_plan_request or '(not captured)'}\n\n"
-            "Approved plan:\n"
-            f"{self.pending_plan}\n\n"
-            "Begin by inspecting the workspace with list_project_files, read_project_file, and search_project_files. "
-            "Do not ask for another mode switch or confirmation. If a shell command needs approval, request it and wait. "
-            "Keep the main answer concise and leave tool/process details to Activity."
-        )
-        self._send({
-            "type": "chat",
-            "message": message,
-        })
+        self._send({"type": "execute_plan"})
+        self.pending_plan = ""
 
     def _send_approval(self, approved: bool) -> None:
         """
@@ -591,7 +587,43 @@ class MainWindow(QMainWindow):
         功能描述: 通知 Core 切换工作区。
         """
         if cwd:
+            candidate = Path(cwd).expanduser().resolve()
+            if not candidate.exists() or not candidate.is_dir():
+                self.toolbar.set_cwd(self.current_cwd)
+                self.right_panel.add_step("Workspace switch failed", f"Directory does not exist: {candidate}", "error")
+                self._refresh_status("Workspace switch failed")
+                return
+            self._begin_workspace_switch(cwd)
             self._send({"type": "set_cwd", "cwd": cwd})
+
+    def _begin_workspace_switch(self, cwd: str) -> None:
+        """
+        函数名: _begin_workspace_switch
+        参数:
+            cwd (str): 用户选择或输入的新工作区路径。
+        返回值: 无
+        功能描述: 在 Core 确认前先同步 GUI 的当前工作区，并清除所有旧项目上下文，避免旧文件、旧 diff、
+                  旧审批命令或 Run App 操作继续绑定到上一个项目。
+        """
+        resolved = str(Path(cwd).expanduser().resolve())
+        if resolved == self.current_cwd and not self._workspace_switching:
+            return
+
+        self.current_cwd = resolved
+        self._workspace_switching = True
+        self.pending_patch_id = ""
+        self.pending_plan = ""
+        self._plan_executing = False
+
+        self.toolbar.set_cwd(resolved)
+        self.project_panel.set_loading()
+        self.right_panel.reset_workspace_context(resolved)
+        self.chat_panel.end_stream()
+        self.chat_panel.set_busy(False)
+        self.chat_panel.set_plan_ready(False)
+        self.chat_panel.set_status(f"{self.config.model} · {resolved}")
+        self.chat_panel.append_role("System", f"Workspace switched to: {resolved}", "role_system")
+        self._refresh_status("Switching workspace...")
 
     def _model_changed(self, model: str) -> None:
         """
@@ -610,14 +642,11 @@ class MainWindow(QMainWindow):
         函数名: _refresh_status
         参数:
             status (str): 要显示的状态文本。
-            event (dict[str, Any] | None): 可选的事件字典，从中读取 cwd 和 model。
+            event (dict[str, Any] | None): 可选的事件字典，从中读取 model。
         返回值: 无
         功能描述: 同步刷新项目面板元信息、组合器状态栏、应用底部状态栏。
         """
         if event:
-            if "cwd" in event:
-                self.current_cwd = str(event["cwd"])
-                self.toolbar.set_cwd(self.current_cwd)
             if "model" in event:
                 self.config.model = str(event["model"])
                 self.toolbar.set_model(self.config.model)
@@ -634,16 +663,25 @@ class MainWindow(QMainWindow):
             exit_code (int): Core 进程的退出码。
             *_args (object): QProcess.finished 信号的其他参数（ignored）。
         返回值: 无
-        功能描述: Core 子进程退出时清理 busy 状态、更新状态栏；非正常退出时追加异常提示。
+        功能描述: Core 子进程退出时清理 busy 状态、更新状态栏；非正常退出时追加异常提示和恢复指引。
         """
         self.chat_panel.set_busy(False)
         self.chat_panel.send.setEnabled(False)
         self._status_conn.setText("Core: stopped")
         self._refresh_status("Core stopped")
+
+        self.right_panel.add_step("Core process stopped", f"Exit code: {exit_code}", "error", update_last="running")
+
         if exit_code != 0:
             self.chat_panel.append_role(
                 "System",
-                "Core process stopped unexpectedly (exit code: {}). Restart the app or check the logs.".format(exit_code),
+                (
+                    f"Core process stopped unexpectedly (exit code: {exit_code}).\n"
+                    "To recover:\n"
+                    "1. Check the terminal output for error details.\n"
+                    "2. Ensure your API key and model settings are correct.\n"
+                    "3. Restart the application to reconnect."
+                ),
                 "role_error",
             )
         self.chat_panel.set_plan_ready(False)
@@ -656,10 +694,7 @@ class MainWindow(QMainWindow):
         返回值: 无
         功能描述: 关闭窗口前优雅终止 Core 子进程。
         """
-        if self.process.state() == QProcess.Running:
-            self.process.terminate()
-            if not self.process.waitForFinished(1500):
-                self.process.kill()
+        self.core.stop()
         event.accept()
 
 

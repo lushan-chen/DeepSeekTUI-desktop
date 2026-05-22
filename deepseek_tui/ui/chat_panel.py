@@ -10,7 +10,7 @@
 
 from __future__ import annotations
 
-from PySide6.QtCore import Qt, Signal
+from PySide6.QtCore import Qt, QEvent, Signal
 from PySide6.QtGui import QFont, QKeyEvent, QTextCursor
 from PySide6.QtWidgets import (
     QButtonGroup,
@@ -76,6 +76,7 @@ class ChatPanel(QWidget):
     new_chat_requested = Signal()
     execute_plan_requested = Signal()
     revise_plan_requested = Signal()
+    execute_mode_requested = Signal()
 
     def __init__(self, model: str, cwd: str, theme: str = "dark", parent: QWidget | None = None) -> None:
         """
@@ -91,6 +92,8 @@ class ChatPanel(QWidget):
         super().__init__(parent)
         self._colors = get_colors(theme)
         self._streaming = False
+        self._plan_ready = False
+        self._busy = False
 
         outer = QVBoxLayout(self)
         outer.setContentsMargins(0, 0, 0, 0)
@@ -107,13 +110,15 @@ class ChatPanel(QWidget):
         composer_layout.setContentsMargins(10, 10, 10, 10)
         composer_layout.setSpacing(6)
 
-        self.slash_list = QListWidget()
-        self.slash_list.setMaximumHeight(150)
+        self.slash_list = QListWidget(self)
+        self.slash_list.setObjectName("SlashPopup")
+        self.slash_list.setMaximumHeight(200)
+        self.slash_list.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
         self.slash_list.hide()
+        self.slash_list.installEventFilter(self)
         self.slash_list.itemClicked.connect(self._slash_item_clicked)
         for name, description in COMMANDS.items():
             self.slash_list.addItem(f"/{name}  {description}")
-        composer_layout.addWidget(self.slash_list)
 
         mode_row = QHBoxLayout()
         mode_label = QLabel("Mode")
@@ -195,8 +200,9 @@ class ChatPanel(QWidget):
         self.stop.setEnabled(busy)
         self.plan_btn.setEnabled(not busy)
         self.execute_btn.setEnabled(not busy)
-        self.execute_plan.setEnabled(not busy)
-        self.revise_plan.setEnabled(not busy)
+        self.execute_plan.setEnabled((not busy) and self._plan_ready)
+        self.revise_plan.setEnabled((not busy) and self._plan_ready)
+        self._busy = busy
 
     def append_role(self, role: str, text: str, color_key: str) -> None:
         """
@@ -266,12 +272,13 @@ class ChatPanel(QWidget):
         """
         函数名: set_plan_ready
         参数:
-            ready (bool): True 启用 Execute Plan / Revise Plan 按钮。
+        ready (bool): True 启用 Execute Plan / Revise Plan 按钮。
         返回值: 无
         功能描述: 根据 Plan 模式是否产生结果，启用或禁用 Execute Plan / Revise Plan 按钮并更新提示文字。
         """
-        self.execute_plan.setEnabled(ready)
-        self.revise_plan.setEnabled(ready)
+        self._plan_ready = ready
+        self.execute_plan.setEnabled(ready and self.send.isEnabled())
+        self.revise_plan.setEnabled(ready and self.send.isEnabled())
         if ready:
             self.mode_hint.setText("Plan ready: review it, then Execute Plan or Revise Plan.")
         else:
@@ -311,15 +318,104 @@ class ChatPanel(QWidget):
         self.slash_list.hide()
         self.send_requested.emit(text, self.current_mode())
 
+    def eventFilter(self, obj: object, event: QEvent) -> bool:
+        """
+        函数名: eventFilter
+        参数:
+            obj (object): 事件目标对象。
+            event (QEvent): 事件对象。
+        返回值:
+            bool: True 表示事件已处理。
+        功能描述: 拦截 slash_list 的键盘事件，实现上下键导航和回车选择。
+        """
+        if obj is self.slash_list and event.type() == QEvent.KeyPress:
+            key = event.key()
+            if key == Qt.Key_Escape:
+                self.slash_list.hide()
+                self.input.setFocus()
+                return True
+            if key in (Qt.Key_Return, Qt.Key_Enter):
+                item = self.slash_list.currentItem()
+                if item:
+                    self._slash_item_clicked(item)
+                return True
+            if key == Qt.Key_Up:
+                row = self.slash_list.currentRow()
+                if row > 0:
+                    self.slash_list.setCurrentRow(row - 1)
+                return True
+            if key == Qt.Key_Down:
+                row = self.slash_list.currentRow()
+                if row < self.slash_list.count() - 1:
+                    self.slash_list.setCurrentRow(row + 1)
+                elif row == -1 and self.slash_list.count() > 0:
+                    self.slash_list.setCurrentRow(0)
+                return True
+        return super().eventFilter(obj, event)
+
+    def resizeEvent(self, event: object) -> None:
+        """
+        函数名: resizeEvent
+        参数:
+            event (QResizeEvent): 窗口大小变化事件。
+        返回值: 无
+        功能描述: 窗口大小变化时重新定位 slash 命令浮层。
+        """
+        super().resizeEvent(event)
+        if self.slash_list.isVisible():
+            self._position_slash_popup()
+
+    def _position_slash_popup(self) -> None:
+        """
+        函数名: _position_slash_popup
+        参数: 无
+        返回值: 无
+        功能描述: 将 slash 命令浮层定位在 Composer 上方，向上展开，不挤占对话窗口。
+        """
+        composer = self.findChild(QFrame, "Composer")
+        if composer is None:
+            return
+        pos = composer.mapTo(self, composer.rect().topLeft())
+        list_height = min(200, self.slash_list.sizeHint().height() + 6)
+        self.slash_list.setGeometry(
+            pos.x() + 10,
+            pos.y() - list_height - 2,
+            composer.width() - 20,
+            list_height,
+        )
+        self.slash_list.raise_()
+
+    def _filter_commands(self, prefix: str) -> None:
+        """
+        函数名: _filter_commands
+        参数:
+            prefix (str): 过滤前缀（不含 /）。
+        返回值: 无
+        功能描述: 根据用户输入前缀过滤 slash 命令列表内容。
+        """
+        self.slash_list.clear()
+        for name, description in COMMANDS.items():
+            if not prefix or name.startswith(prefix):
+                self.slash_list.addItem(f"/{name}  {description}")
+        if self.slash_list.count() > 0:
+            self.slash_list.setCurrentRow(0)
+
     def _input_changed(self) -> None:
         """
         函数名: _input_changed
         参数: 无
         返回值: 无
-        功能描述: 输入内容改变时根据是否处于 slash 命令前缀决定是否显示补全列表。
+        功能描述: 输入内容改变时根据是否处于 slash 命令前缀决定是否显示浮层命令菜单。
         """
         text = self.input.toPlainText().strip()
-        self.slash_list.setVisible(text == "/" or (text.startswith("/") and " " not in text))
+        if text == "/" or (text.startswith("/") and " " not in text):
+            prefix = text[1:]
+            self._filter_commands(prefix)
+            self._position_slash_popup()
+            self.slash_list.show()
+            self.slash_list.setFocus()
+        else:
+            self.slash_list.hide()
 
     def _slash_item_clicked(self, item: QListWidgetItem) -> None:
         """
@@ -351,11 +447,13 @@ class ChatPanel(QWidget):
         返回值: 无
         功能描述: 程序化设置 Composer 模式并更新提示文字。
         """
+        previous = self.current_mode()
         if mode == "plan":
             self.plan_btn.setChecked(True)
         else:
             self.execute_btn.setChecked(True)
-        self._mode_changed()
+        if previous == self.current_mode():
+            self._mode_changed()
 
     def _mode_changed(self) -> None:
         """
@@ -367,7 +465,11 @@ class ChatPanel(QWidget):
         if self.current_mode() == "plan":
             self.mode_hint.setText("Plan mode: analysis only; execution waits for confirmation.")
         else:
-            self.mode_hint.setText("Execute mode: Enter sends, Shift+Enter adds a new line.")
+            if self._plan_ready and not self._busy:
+                self.mode_hint.setText("Executing approved plan...")
+                self.execute_mode_requested.emit()
+            else:
+                self.mode_hint.setText("Execute mode: Enter sends, Shift+Enter adds a new line.")
 
     def _revise_plan(self) -> None:
         """

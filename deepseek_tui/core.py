@@ -20,7 +20,7 @@ from typing import Any
 
 from deepseek_tui.config import AVAILABLE_MODELS, AppConfig, load_config
 from deepseek_tui.events import read_request, write_event
-from deepseek_tui.llm import PLAN_SYSTEM_PROMPT, SYSTEM_PROMPT, TOOLS, AssistantDone, DeepSeekClient, Token
+from deepseek_tui.llm import PLAN_SYSTEM_PROMPT, READONLY_TOOLS, SYSTEM_PROMPT, TOOLS, AssistantDone, DeepSeekClient, Token
 from deepseek_tui.patcher import PatchManager
 from deepseek_tui.shell import CommandDecision, PendingCommand, ShellRunner
 from deepseek_tui.slash_commands import help_text, parse_slash_command
@@ -90,8 +90,11 @@ class CoreSession:
         self.cancel_event = threading.Event()
         self.worker: threading.Thread | None = None
         self.plan_mode = False
+        self.pending_plan = ""
+        self.pending_plan_request = ""
         self._current_system_prompt = SYSTEM_PROMPT
         self._current_tools: list[dict[str, Any]] = TOOLS
+        self._workspace_revision = 0
 
     def handle(self, request: dict[str, Any]) -> None:
         """
@@ -105,11 +108,17 @@ class CoreSession:
         request_type = str(request.get("type", ""))
         if request_type == "chat":
             self._start_chat(str(request.get("message", "")))
+        elif request_type == "plan":
+            self._start_plan(str(request.get("message", "")))
+        elif request_type == "execute_plan":
+            self._execute_plan()
         elif request_type == "cancel":
             self.cancel_event.set()
             self._write_status("Cancel requested")
         elif request_type == "set_cwd":
             self._set_cwd(str(request.get("cwd", "")))
+        elif request_type == "run_command":
+            self._prepare_or_run_command(str(request.get("command", "")), str(request.get("purpose", "Run command")))
         elif request_type == "set_model":
             self.config.model = str(request.get("model", self.config.model))
             self._write_status(f"Model set to {self.config.model}")
@@ -123,8 +132,6 @@ class CoreSession:
             self._read_file(str(request.get("path", "")))
         elif request_type == "search_files":
             self._search_files(str(request.get("query", "")))
-        elif request_type == "save_file":
-            self._save_file(str(request.get("path", "")), str(request.get("content", "")))
         elif request_type == "slash_command":
             self._slash_command(str(request.get("text", "")))
         elif request_type == "propose_patch":
@@ -145,8 +152,19 @@ class CoreSession:
         except ValueError as exc:
             write_event("error", message=str(exc))
             return
+        self._reset_project_state_for_workspace_switch()
         self._list_files()
         self._write_status(f"Working directory set to {resolved}")
+
+    def _reset_project_state_for_workspace_switch(self) -> None:
+        self._workspace_revision += 1
+        self.cancel_event.set()
+        self.plan_mode = False
+        self.pending_plan = ""
+        self.pending_plan_request = ""
+        self.messages = []
+        self.shell.pending.clear()
+        self.patches.clear()
 
     def _set_config(self, request: dict[str, Any]) -> None:
         self.config = AppConfig(
@@ -179,14 +197,6 @@ class CoreSession:
             write_event("error", message=str(exc))
             return
         write_event("file_content", path=path, content=content)
-
-    def _save_file(self, path: str, content: str) -> None:
-        try:
-            self.workspace.write_text(path, content)
-        except ValueError as exc:
-            write_event("error", message=str(exc))
-            return
-        write_event("file_saved", path=path)
 
     def _search_files(self, query: str) -> None:
         write_event("search_results", query=query, results=self.workspace.search(query))
@@ -223,9 +233,7 @@ class CoreSession:
             if not parsed.args:
                 write_event("error", message="Usage: /plan <instruction>")
             else:
-                self.plan_mode = True
-                write_event("plan_start", instruction=parsed.args)
-                self._start_chat(parsed.args)
+                self._start_plan(parsed.args)
         elif name == "discard":
             self._discard_patch()
         elif name == "model":
@@ -260,6 +268,9 @@ class CoreSession:
                 self._write_status(f"Chat history has {len(self.messages) // 2} rounds, no compaction needed")
         elif name == "clear":
             self.plan_mode = False
+            self.pending_plan = ""
+            self.pending_plan_request = ""
+            self.messages = []
             write_event("clear")
         elif name == "status":
             self._write_status("Ready")
@@ -302,6 +313,38 @@ class CoreSession:
             return
         write_event("patch_discarded", id=patch.id)
 
+    def _start_plan(self, message: str) -> None:
+        if not message.strip():
+            return
+        self.pending_plan = ""
+        self.pending_plan_request = message
+        self.plan_mode = True
+        write_event("plan_start", instruction=message)
+        self._start_chat(message)
+
+    def _execute_plan(self) -> None:
+        if not self.pending_plan.strip():
+            write_event("error", message="No pending plan to execute")
+            return
+        message = (
+            "The user approved this plan. Execute it now.\n\n"
+            "Original request:\n"
+            f"{self.pending_plan_request or '(not captured)'}\n\n"
+            "Approved plan:\n"
+            f"{self.pending_plan}\n\n"
+            "Execute the approved plan step by step, preserving the order and intent of the plan. "
+            "Begin by inspecting the workspace with list_project_files, read_project_file, and search_project_files. "
+            "After each material step, continue to the next planned step until the plan is complete. "
+            "When implementation requires file edits, use propose_file_changes for multi-file edits or propose_file_change for one file; "
+            "do not use run_shell_command to write files. "
+            "Do not ask for another mode switch or confirmation. If a shell command needs approval, request it and wait. "
+            "Keep the main answer concise and leave tool/process details to Activity."
+        )
+        self.pending_plan = ""
+        self.pending_plan_request = ""
+        self.plan_mode = False
+        self._start_chat(message)
+
     def _start_chat(self, message: str) -> None:
         if not message.strip():
             return
@@ -310,27 +353,38 @@ class CoreSession:
             return
 
         self.cancel_event.clear()
-        self.worker = threading.Thread(target=self._chat_worker, args=(message,), daemon=True)
+        revision = self._workspace_revision
+        self.worker = threading.Thread(target=self._chat_worker, args=(message, revision), daemon=True)
         self.worker.start()
 
-    def _chat_worker(self, message: str) -> None:
+    def _chat_worker(self, message: str, workspace_revision: int | None = None) -> None:
+        if workspace_revision is None:
+            workspace_revision = self._workspace_revision
         if not self.config.effective_api_key:
             write_event("error", message="DeepSeek API key is missing. Set it in Settings or DEEPSEEK_API_KEY.")
+            return
+
+        if workspace_revision != self._workspace_revision:
             return
 
         self.messages.append({"role": "user", "content": message})
         self._write_status("Thinking...")
 
         is_plan = self.plan_mode
-        system_prompt = PLAN_SYSTEM_PROMPT if is_plan else SYSTEM_PROMPT
-        tools_param: list[dict[str, Any]] = [] if is_plan else TOOLS
+        base_prompt = PLAN_SYSTEM_PROMPT if is_plan else SYSTEM_PROMPT
+        system_prompt = base_prompt + self._build_workspace_summary()
+        tools_param: list[dict[str, Any]] = READONLY_TOOLS if is_plan else TOOLS
         self._current_system_prompt = system_prompt
         self._current_tools = tools_param
 
         try:
-            client = DeepSeekClient(self.config)
+            client = DeepSeekClient(self.config, workspace_path=str(self.workspace.root))
             while True:
-                final = self._run_model_round(client, system_prompt, tools_param)
+                if workspace_revision != self._workspace_revision:
+                    return
+                final = self._run_model_round(client, system_prompt, tools_param, workspace_revision)
+                if workspace_revision != self._workspace_revision:
+                    return
                 if final is None:
                     write_event("message_done", content="", mode="plan" if is_plan else "execute")
                     return
@@ -346,10 +400,13 @@ class CoreSession:
                     write_event("message_done", content=final.content, mode="plan" if is_plan else "execute")
                     if is_plan:
                         self.plan_mode = False
+                        self.pending_plan = final.content
                         write_event("plan_ready", content=final.content)
                     return
 
-                results = [self._handle_tool_call(tool_call) for tool_call in final.tool_calls]
+                results = [self._handle_tool_call(tool_call, workspace_revision) for tool_call in final.tool_calls]
+                if workspace_revision != self._workspace_revision:
+                    return
                 for result in results:
                     self.messages.append(
                         {
@@ -374,9 +431,6 @@ class CoreSession:
                     self._write_status("Waiting for approval")
                     return
 
-            if is_plan:
-                self.plan_mode = False
-
         except Exception as exc:
             write_event("error", message=str(exc))
 
@@ -385,6 +439,7 @@ class CoreSession:
         client: DeepSeekClient,
         system_prompt: str,
         tools_param: list[dict[str, Any]],
+        workspace_revision: int | None = None,
     ) -> AssistantDone | None:
         """
         函数名: _run_model_round
@@ -403,6 +458,8 @@ class CoreSession:
             system_prompt=system_prompt,
             tools=tools_param,
         ):
+            if workspace_revision is not None and workspace_revision != self._workspace_revision:
+                return None
             if self.cancel_event.is_set():
                 self._write_status("Cancelled")
                 return None
@@ -412,7 +469,7 @@ class CoreSession:
                 final = event
         return final
 
-    def _handle_tool_call(self, tool_call: dict[str, Any]) -> ToolExecutionResult:
+    def _handle_tool_call(self, tool_call: dict[str, Any], workspace_revision: int | None = None) -> ToolExecutionResult:
         """
         函数名: _handle_tool_call
         参数:
@@ -425,6 +482,8 @@ class CoreSession:
         call_id = str(tool_call.get("id") or str(uuid.uuid4()))
         function = tool_call.get("function") or {}
         name = str(function.get("name") or "")
+        if workspace_revision is not None and workspace_revision != self._workspace_revision:
+            return ToolExecutionResult(call_id, name or "unknown", False, "Workspace changed; skipped stale tool call", "")
         try:
             arguments = json.loads(function.get("arguments") or "{}")
         except json.JSONDecodeError as exc:
@@ -440,6 +499,8 @@ class CoreSession:
             return self._tool_search_project_files(call_id, arguments)
         elif name == "propose_file_change":
             return self._tool_propose_file_change(call_id, arguments)
+        elif name == "propose_file_changes":
+            return self._tool_propose_file_changes(call_id, arguments)
         return ToolExecutionResult(call_id, name or "unknown", False, f"Unsupported tool call: {name}", "")
 
     def _tool_list_project_files(self, call_id: str, arguments: dict[str, Any]) -> ToolExecutionResult:
@@ -529,19 +590,53 @@ class CoreSession:
         path = str(arguments.get("path", ""))
         content = str(arguments.get("content", ""))
         instruction = str(arguments.get("instruction", "AI proposed file change"))
+        return self._prepare_file_changes(
+            call_id,
+            [(path, content)],
+            instruction,
+            tool_name="propose_file_change",
+        )
+
+    def _tool_propose_file_changes(self, call_id: str, arguments: dict[str, Any]) -> ToolExecutionResult:
+        raw_changes = arguments.get("changes")
+        if not isinstance(raw_changes, list):
+            return ToolExecutionResult(call_id, "propose_file_changes", False, "changes must be a list", "")
+        changes: list[tuple[str, str]] = []
+        for index, item in enumerate(raw_changes, start=1):
+            if not isinstance(item, dict):
+                return ToolExecutionResult(call_id, "propose_file_changes", False, f"change {index} must be an object", "")
+            path = str(item.get("path", ""))
+            content = str(item.get("content", ""))
+            changes.append((path, content))
+        instruction = str(arguments.get("instruction", "AI proposed multi-file change"))
+        return self._prepare_file_changes(
+            call_id,
+            changes,
+            instruction,
+            tool_name="propose_file_changes",
+        )
+
+    def _prepare_file_changes(
+        self,
+        call_id: str,
+        changes: list[tuple[str, str]],
+        instruction: str,
+        tool_name: str,
+    ) -> ToolExecutionResult:
         try:
-            patch = self.patches.propose_replace_file(str(uuid.uuid4()), path, content, instruction)
+            patch = self.patches.propose_replace_files(str(uuid.uuid4()), changes, instruction)
         except ValueError as exc:
-            return ToolExecutionResult(call_id, "propose_file_change", False, str(exc), "")
+            return ToolExecutionResult(call_id, tool_name, False, str(exc), "")
         diff = patch.to_diff()
         write_event("patch_preview", id=patch.id, diff=diff, instruction=patch.instruction)
-        summary = f"Prepared diff preview for {path}"
+        paths = [change.path for change in patch.changes]
+        summary = f"Prepared diff preview for {len(paths)} file(s): {', '.join(paths)}"
         return ToolExecutionResult(
             call_id,
-            "propose_file_change",
+            tool_name,
             True,
             summary,
-            json.dumps({"id": patch.id, "path": path, "instruction": instruction, "diff": diff}, ensure_ascii=False),
+            json.dumps({"id": patch.id, "paths": paths, "instruction": instruction, "diff": diff}, ensure_ascii=False),
         )
 
     def _tool_run_shell_command(self, call_id: str, arguments: dict[str, Any]) -> ToolExecutionResult:
@@ -669,6 +764,43 @@ class CoreSession:
         summary = f"Command exited with {returncode}: {decision.command}"
         return ToolExecutionResult(call_id, "run_shell_command", ok, summary, content)
 
+    def _build_workspace_summary(self) -> str:
+        """
+        函数名: _build_workspace_summary
+        参数: 无
+        返回值:
+            str: 工作区顶层文件/目录概览文本，附加到 System Prompt。
+        功能描述: 扫描工作区根目录下的顶层条目（最多 50 项），生成可读的概览文本。
+        """
+        import os as _os
+
+        root = self.workspace.root
+        if not root.exists() or not root.is_dir():
+            return "\n\nWorkspace appears empty or inaccessible."
+
+        entries: list[str] = []
+        try:
+            for name in sorted(_os.listdir(root)):
+                if name.startswith(".") and name not in (".deepseek",):
+                    continue
+                full = root / name
+                if full.is_dir():
+                    entries.append(f"- {name}/ (dir)")
+                else:
+                    entries.append(f"- {name} (file)")
+                if len(entries) >= 50:
+                    remaining = len(_os.listdir(root)) - 50
+                    if remaining > 0:
+                        entries.append(f"... and {remaining} more items")
+                    break
+        except OSError:
+            return "\n\nWorkspace listing failed."
+
+        if not entries:
+            return "\n\nWorkspace appears empty."
+
+        return "\n\nWorkspace top-level entries:\n" + "\n".join(entries)
+
     def _write_status(self, message: str) -> None:
         write_event(
             "status",
@@ -682,8 +814,14 @@ class CoreSession:
 
 def run_core() -> int:
     session = CoreSession()
-    session._write_status("Core ready")
-    session._list_files()
+    write_event(
+        "status",
+        message="Core ready",
+        cwd="",
+        model=session.config.model,
+        provider=session.config.provider,
+        config_source=session.config.effective_config_source,
+    )
     for line in sys.stdin:
         request = read_request(line)
         if request is not None:

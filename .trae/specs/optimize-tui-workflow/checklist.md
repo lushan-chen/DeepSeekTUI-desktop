@@ -1,0 +1,10 @@
+- [x] core.py 中 _chat_worker 的 unreachable code 已移除
+- [x] right_panel.py 的 add_step 方法支持 update_last 参数
+- [x] main_window.py 的 _is_execute_trigger 支持子字符串匹配
+- [x] _handle_event 中 message_done 事件正确更新步骤状态
+- [x] _handle_event 中 command_done 事件正确更新步骤状态
+- [x] _handle_event 中 error 事件正确标记步骤为 error
+- [x] _core_finished 提供详细的错误恢复指引
+- [x] 程序 GUI 启动正常，无报错 (32 tests passed)
+- [x] Plan 模式 → Execute 流程完整可运行 (plan_ready 不再自动执行，等待用户确认)
+- [x] Core 异常退出后 UI 正确恢复并提示

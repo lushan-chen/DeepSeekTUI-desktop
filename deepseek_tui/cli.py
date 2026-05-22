@@ -75,7 +75,7 @@ def cmd_chat(args: argparse.Namespace, config: AppConfig) -> int:
         print(_c("[error] DeepSeek API key is not configured. Run 'deepseek login' or set DEEPSEEK_API_KEY.", "red"))
         return 2
 
-    client = DeepSeekClient(config)
+    client = DeepSeekClient(config, workspace_path=str(args.workspace or Path.cwd()))
     history: list[dict[str, str]] = []
 
     def _round(user_text: str) -> str:

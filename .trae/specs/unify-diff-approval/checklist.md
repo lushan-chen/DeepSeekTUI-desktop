@@ -1,0 +1,7 @@
+- [x] Diff 标签页不再包含 Apply/Discard 按钮
+- [x] Activity 快捷操作栏包含 Apply Diff 和 Discard 按钮
+- [x] Activity 包含 Auto Accept 复选框
+- [x] auto_accept 状态正确传递和使用
+- [x] patch 事件中 Auto Accept 勾选时自动应用补丁
+- [x] patch 事件中 Auto Accept 未勾选时正常展示预览
+- [x] 全部 32 个测试通过

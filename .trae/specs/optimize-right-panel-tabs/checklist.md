@@ -1,0 +1,5 @@
+- [x] append_output 不再自动切换标签页
+- [x] command_start 事件显式切换到 Terminal Output
+- [x] Editor 标签页不再包含 Reload 按钮
+- [x] Activity 标签页包含快捷切换 Terminal 按钮
+- [x] 全部 32 个测试通过

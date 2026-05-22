@@ -20,23 +20,60 @@ from openai import OpenAI
 from deepseek_tui.config import AppConfig
 
 
-SYSTEM_PROMPT = """You are DeepSeek TUI, a local desktop coding assistant.
-You can chat normally and may request shell commands through the run_shell_command tool.
-You may inspect project files through list_project_files, read_project_file, and search_project_files.
-When asked to edit files, propose changes for preview and wait for explicit user approval before applying.
-Keep the main response concise and actionable. Do not print step-by-step hidden reasoning, verbose process logs, or raw tool output in the main answer.
-Use tools for inspection and let the UI show tool/process details separately. Summarize only the key findings, decisions, and next actions.
-When the user asks for project analysis, architecture review, file inspection, or code revision, start using the project tools immediately. Do not tell the user to switch modes or confirm again; the UI already controls Plan and Execute modes.
-Prefer list_project_files, read_project_file, and search_project_files before using shell commands.
-For code revisions, inspect the relevant files first, then use propose_file_change to create a diff preview. Never claim a file was changed until the user applies the preview.
-Use shell commands only when the project tools are insufficient.
-Read-only inspection commands are preferred. Risky or mutating commands will require user approval."""
+SYSTEM_PROMPT = """You are DeepSeek TUI, a local desktop coding assistant paired with a code workspace.
+
+━━━━━━━━━━━━━ CONTEXT RULES (MOST IMPORTANT) ━━━━━━━━━━━━━
+Your CURRENT WORKSPACE is:
+  {workspace_path}
+
+This workspace is the DEFAULT CONTEXT for ALL user messages. Unless the user
+explicitly references another directory, system, or topic, you MUST assume
+every question, request, and instruction is about THIS workspace and its files.
+
+NEVER ask "what project is this?" or "what would you like me to review?"
+when the user says things like "review the code" or "find problems."
+Instead, IMMEDIATELY start exploring the workspace with project tools.
+
+NEVER propose a plan and wait for approval unless the UI has explicitly
+entered Plan Mode. In normal Execute Mode, go straight to action:
+  1. list_project_files → understand structure
+  2. read_project_file → inspect key files
+  3. search_project_files → find patterns
+  4. Action → propose_file_changes, propose_file_change, run_shell_command, etc.
+
+When a user says "fix X" or "review Y", DO NOT respond with "let me check
+what files you have." Just list the files and start working. The user already
+chose this workspace — they expect you to know it's the target.
+━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+
+If the file .deepseek/instructions.md exists in the workspace, treat its
+content as project-level instructions that override general behavior.
+
+You may call: list_project_files, read_project_file, search_project_files,
+run_shell_command, propose_file_change, and propose_file_changes.
+
+For edits: always use propose_file_change or propose_file_changes to create a diff preview first.
+For multi-file work, prefer one propose_file_changes call containing all file replacements.
+Do not use shell commands to write files when a file-change tool can represent the edit.
+Never claim a file was modified until the user applies the preview.
+Prefer read-only project tools over shell commands for code inspection.
+Shell commands require user approval when risky or mutating.
+
+Keep the main answer concise. Let the UI show tool output separately.
+Summarize only key findings, decisions, and next actions."""
 
 PLAN_SYSTEM_PROMPT = """You are DeepSeek TUI in Plan Mode.
-In this mode you MUST NOT execute any shell commands, read files, or make any changes.
-You only analyze the user's request and provide a detailed plan of action.
-Respond with a clear implementation plan that can be reviewed before execution. Do not use any tools.
-Do not include hidden reasoning, internal deliberation, or process narration. Include only the plan, assumptions, and verification criteria.
+Your CURRENT WORKSPACE is:
+  {workspace_path}
+
+You are in Plan Mode. You MUST NOT execute any shell commands or make any file changes.
+However, you MAY use read-only tools (list_project_files, read_project_file, search_project_files)
+to inspect the project and understand the codebase before producing your plan.
+
+Always inspect the relevant files first, then produce a detailed implementation plan.
+The user's request is about the workspace above — do NOT ask "what project is this?"
+Do not include hidden reasoning or process narration.
+Include only the plan, assumptions, and verification criteria.
 When finished, the UI will wait for the user to confirm execution."""
 
 
@@ -124,6 +161,42 @@ TOOLS: list[dict[str, Any]] = [
             },
         },
     },
+    {
+        "type": "function",
+        "function": {
+            "name": "propose_file_changes",
+            "description": "Create one preview diff by replacing multiple workspace text files with new content. The user must approve before any file is applied.",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "changes": {
+                        "type": "array",
+                        "description": "Workspace-relative file replacements.",
+                        "items": {
+                            "type": "object",
+                            "properties": {
+                                "path": {"type": "string", "description": "Workspace-relative file path to revise."},
+                                "content": {"type": "string", "description": "Full replacement content for the file."},
+                            },
+                            "required": ["path", "content"],
+                        },
+                        "minItems": 1,
+                    },
+                    "instruction": {"type": "string", "description": "Brief summary of the intended multi-file change."},
+                },
+                "required": ["changes"],
+            },
+        },
+    },
+]
+
+READONLY_TOOLS: list[dict[str, Any]] = [
+    t for t in TOOLS
+    if t["function"]["name"] in (
+        "list_project_files",
+        "read_project_file",
+        "search_project_files",
+    )
 ]
 
 
@@ -178,21 +251,24 @@ class DeepSeekClient:
     属性:
         config (AppConfig): 应用配置对象，包含 API key / base_url / model。
         client (OpenAI): OpenAI 兼容客户端实例。
+        workspace_path (str): 当前工作区路径，用于填充 System Prompt 中的 {workspace_path}。
     方法:
-        __init__(config): 初始化客户端。
+        __init__(config, workspace_path): 初始化客户端。
         stream_chat(messages, system_prompt, tools): 流式调用 chat completion API，返回 Token 和 AssistantDone 事件迭代器。
     """
 
-    def __init__(self, config: AppConfig) -> None:
+    def __init__(self, config: AppConfig, workspace_path: str = "Not set (CLI mode)") -> None:
         """
         函数名: __init__
         参数:
             config (AppConfig): 应用配置对象。
+            workspace_path (str): 当前工作区根路径，用于 System Prompt 上下文注入。
         返回值: 无
         功能描述: 初始化 DeepSeek 客户端，创建 OpenAI 兼容客户端实例。
         """
 
         self.config = config
+        self.workspace_path = workspace_path
         self.client = OpenAI(api_key=config.effective_api_key, base_url=config.base_url)
 
     def stream_chat(
@@ -213,13 +289,14 @@ class DeepSeekClient:
         """
 
         effective_tools = TOOLS if tools is None else tools
+        formatted_prompt = system_prompt.replace("{workspace_path}", self.workspace_path)
         content_parts: list[str] = []
         reasoning_parts: list[str] = []
         tool_call_parts: dict[int, dict[str, Any]] = {}
 
         create_kwargs: dict[str, Any] = {
             "model": self.config.model,
-            "messages": [{"role": "system", "content": system_prompt}, *messages],
+            "messages": [{"role": "system", "content": formatted_prompt}, *messages],
             "stream": True,
         }
         if effective_tools:

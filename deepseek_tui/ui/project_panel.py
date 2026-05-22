@@ -50,14 +50,16 @@ class ProjectPanel(QWidget):
     功能描述: 左侧项目浏览面板，包含项目标题、打开/刷新按钮、文件树、工作区/模型/状态卡片。
              双击目录节点以展开/收起，由 QTreeWidget 原生处理。
     属性:
-        open_folder_clicked (Signal): "打开文件夹"按钮被点击时发出。
-        refresh_clicked (Signal): "刷新"按钮被点击时发出。
+    open_folder_clicked (Signal): "打开文件夹"按钮被点击时发出。
+    refresh_clicked (Signal): "刷新"按钮被点击时发出。
+    file_open_requested (Signal[str]): 文件节点双击时发出，参数为工作区相对路径。
         file_tree (QTreeWidget): 文件树控件。
         sidebar_cwd / sidebar_model / sidebar_status (QLabel): 元信息卡片中的值标签。
     """
 
     open_folder_clicked = Signal()
     refresh_clicked = Signal()
+    file_open_requested = Signal(str)
 
     def __init__(self, initial_cwd: str, initial_model: str, parent: QWidget | None = None) -> None:
         """
@@ -90,6 +92,7 @@ class ProjectPanel(QWidget):
 
         self.file_tree = QTreeWidget()
         self.file_tree.setHeaderHidden(True)
+        self.file_tree.itemDoubleClicked.connect(self._item_double_clicked)
         layout.addWidget(self.file_tree, 1)
 
         self.sidebar_cwd = QLabel(initial_cwd)
@@ -112,10 +115,16 @@ class ProjectPanel(QWidget):
         self.sidebar_cwd.setText(root)
         self.file_tree.clear()
         nodes: dict[str, QTreeWidgetItem] = {}
+        if not files:
+            empty = QTreeWidgetItem(["No files indexed"])
+            empty.setDisabled(True)
+            self.file_tree.addTopLevelItem(empty)
+            return
         for info in files:
             path = str(info.get("path", ""))
             if not path:
                 continue
+            is_dir = bool(info.get("is_dir", False))
             parts = path.split("/")
             parent = self.file_tree.invisibleRootItem()
             prefix = ""
@@ -125,10 +134,22 @@ class ProjectPanel(QWidget):
                 if item is None:
                     item = QTreeWidgetItem([part])
                     item.setData(0, Qt.UserRole, prefix)
+                    item.setData(0, Qt.UserRole + 1, True if len(parts) > 1 and prefix != path else is_dir)
                     nodes[prefix] = item
                     parent.addChild(item)
                 parent = item
         self.file_tree.expandToDepth(1)
+
+    def set_loading(self) -> None:
+        """
+        函数名: set_loading
+        返回值: 无
+        功能描述: 在刷新工作区文件树时显示一个临时加载状态。
+        """
+        self.file_tree.clear()
+        item = QTreeWidgetItem(["Loading files..."])
+        item.setDisabled(True)
+        self.file_tree.addTopLevelItem(item)
 
     def update_status(self, cwd: str, model: str, status: str) -> None:
         """
@@ -143,5 +164,15 @@ class ProjectPanel(QWidget):
         self.sidebar_cwd.setText(cwd)
         self.sidebar_model.setText(model)
         self.sidebar_status.setText(status)
+
+    def _item_double_clicked(self, item: QTreeWidgetItem, _column: int) -> None:
+        path = str(item.data(0, Qt.UserRole) or "")
+        if not path:
+            return
+        is_dir = bool(item.data(0, Qt.UserRole + 1))
+        if is_dir:
+            item.setExpanded(not item.isExpanded())
+            return
+        self.file_open_requested.emit(path)
 
 

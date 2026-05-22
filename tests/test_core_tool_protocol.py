@@ -12,8 +12,9 @@ from deepseek_tui.shell import CommandDecision, PendingCommand
 class FakeClient:
     calls = 0
 
-    def __init__(self, config: AppConfig) -> None:
+    def __init__(self, config: AppConfig, workspace_path: str = "") -> None:
         self.config = config
+        self.workspace_path = workspace_path
 
     def stream_chat(self, messages, system_prompt=None, tools=None):
         FakeClient.calls += 1
@@ -190,3 +191,122 @@ def test_propose_file_change_tool_creates_pending_patch(tmp_path):
     assert session.patches.pending is not None
     assert session.patches.pending.changes[0].path == "README.md"
     assert "new" in result.content
+
+
+def test_propose_file_changes_tool_creates_multi_file_pending_patch(tmp_path):
+    (tmp_path / "a.txt").write_text("a", encoding="utf-8")
+    (tmp_path / "b.txt").write_text("b", encoding="utf-8")
+
+    session = CoreSession()
+    session.config = AppConfig(api_key="key")
+    session.workspace.set_root(tmp_path)
+    session.shell.set_cwd(str(tmp_path))
+
+    result = session._handle_tool_call(
+        {
+            "id": "call_patch_many",
+            "type": "function",
+            "function": {
+                "name": "propose_file_changes",
+                "arguments": json.dumps(
+                    {
+                        "changes": [
+                            {"path": "a.txt", "content": "A"},
+                            {"path": "b.txt", "content": "B"},
+                        ],
+                        "instruction": "update two files",
+                    }
+                ),
+            },
+        }
+    )
+
+    assert result.ok
+    assert result.name == "propose_file_changes"
+    assert session.patches.pending is not None
+    assert [change.path for change in session.patches.pending.changes] == ["a.txt", "b.txt"]
+    assert "--- a/a.txt" in result.content
+    assert "--- a/b.txt" in result.content
+
+
+def test_execute_plan_uses_core_pending_plan(monkeypatch, tmp_path):
+    session = CoreSession()
+    session.config = AppConfig(api_key="key")
+    session.workspace.set_root(tmp_path)
+    session.shell.set_cwd(str(tmp_path))
+    session.pending_plan = "change README"
+    session.pending_plan_request = "please update docs"
+    captured = []
+    monkeypatch.setattr(session, "_start_chat", captured.append)
+
+    session.handle({"type": "execute_plan"})
+
+    assert session.pending_plan == ""
+    assert session.pending_plan_request == ""
+    assert len(captured) == 1
+    assert "Original request:\nplease update docs" in captured[0]
+    assert "Approved plan:\nchange README" in captured[0]
+    assert "Execute the approved plan step by step" in captured[0]
+    assert "do not use run_shell_command to write files" in captured[0]
+
+
+def test_plan_request_sets_pending_request(monkeypatch, tmp_path):
+    session = CoreSession()
+    session.config = AppConfig(api_key="key")
+    session.workspace.set_root(tmp_path)
+    session.shell.set_cwd(str(tmp_path))
+    captured = []
+    monkeypatch.setattr(session, "_start_chat", captured.append)
+
+    session.handle({"type": "plan", "message": "inspect architecture"})
+
+    assert session.plan_mode
+    assert session.pending_plan == ""
+    assert session.pending_plan_request == "inspect architecture"
+    assert captured == ["inspect architecture"]
+
+
+def test_set_cwd_clears_project_scoped_state(tmp_path):
+    old_root = tmp_path / "old"
+    new_root = tmp_path / "new"
+    old_root.mkdir()
+    new_root.mkdir()
+    (old_root / "README.md").write_text("old", encoding="utf-8")
+
+    session = CoreSession()
+    session.config = AppConfig(api_key="key")
+    session.workspace.set_root(old_root)
+    session.shell.set_cwd(str(old_root))
+    session.messages = [{"role": "user", "content": "old context"}]
+    session.pending_plan = "old plan"
+    session.pending_plan_request = "old request"
+    session.plan_mode = True
+    session.shell.pending["cmd1"] = PendingCommand("cmd1", "Remove-Item README.md", str(old_root), "danger")
+    session.patches.propose_replace_file("patch1", "README.md", "new", "old patch")
+    old_revision = session._workspace_revision
+
+    session.handle({"type": "set_cwd", "cwd": str(new_root)})
+
+    assert session.workspace.root == new_root.resolve()
+    assert session.shell.cwd == str(new_root.resolve())
+    assert session.messages == []
+    assert session.pending_plan == ""
+    assert session.pending_plan_request == ""
+    assert not session.plan_mode
+    assert session.shell.pending == {}
+    assert session.patches.pending is None
+    assert session.cancel_event.is_set()
+    assert session._workspace_revision == old_revision + 1
+
+
+def test_run_command_request_uses_current_shell_cwd(monkeypatch, tmp_path):
+    session = CoreSession()
+    session.config = AppConfig(api_key="key")
+    session.workspace.set_root(tmp_path)
+    session.shell.set_cwd(str(tmp_path))
+
+    session.handle({"type": "run_command", "command": "python main.py", "purpose": "Run App"})
+
+    [pending] = list(session.shell.pending.values())
+    assert pending.command == "python main.py"
+    assert pending.cwd == str(tmp_path.resolve())
