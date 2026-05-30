@@ -1,12 +1,12 @@
-from __future__ import annotations
+﻿from __future__ import annotations
 
 import json
 
-from deepseek_tui import core as core_module
-from deepseek_tui.config import AppConfig
-from deepseek_tui.core import CoreSession
-from deepseek_tui.llm import AssistantDone, Token
-from deepseek_tui.shell import CommandDecision, PendingCommand
+from code_whale import core as core_module
+from code_whale.config import AppConfig
+from code_whale.core import CoreSession
+from code_whale.llm import AssistantDone, Token
+from code_whale.shell import CommandDecision, PendingCommand
 
 
 class FakeClient:
@@ -40,7 +40,7 @@ class FakeClient:
 
 def test_tool_call_appends_tool_message_and_continues(monkeypatch, tmp_path):
     (tmp_path / "README.md").write_text("hello", encoding="utf-8")
-    monkeypatch.setattr(core_module, "DeepSeekClient", FakeClient)
+    monkeypatch.setattr(core_module, "CodeWhaleClient", FakeClient)
     FakeClient.calls = 0
 
     session = CoreSession()
@@ -80,7 +80,7 @@ def test_tool_error_closes_tool_call(monkeypatch, tmp_path):
                 assert any(message.get("role") == "tool" and message.get("tool_call_id") == "call_missing" for message in messages)
                 yield AssistantDone(content="handled", tool_calls=[])
 
-    monkeypatch.setattr(core_module, "DeepSeekClient", ErrorClient)
+    monkeypatch.setattr(core_module, "CodeWhaleClient", ErrorClient)
     ErrorClient.calls = 0
 
     session = CoreSession()
@@ -138,7 +138,7 @@ def test_auto_shell_tool_returns_output(monkeypatch, tmp_path):
 
 def test_list_project_files_tool_returns_workspace_items(tmp_path):
     (tmp_path / "README.md").write_text("hello", encoding="utf-8")
-    (tmp_path / "deepseek_tui").mkdir()
+    (tmp_path / "Code Whale_tui").mkdir()
 
     session = CoreSession()
     session.config = AppConfig(api_key="key")

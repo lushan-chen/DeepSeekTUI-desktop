@@ -1,4 +1,4 @@
-from deepseek_tui.shell import classify_command
+﻿from code_whale.shell import classify_command
 
 
 def test_read_only_commands_are_auto_safe():

@@ -1,24 +1,24 @@
 """
 文件名: main.py
-作者: DeepSeek TUI Team
+作者: Code Whale Team
 版本号: 2.0.0
 创建日期: 2024
-修改日期: 2026-05-17
-功能描述: DeepSeek TUI 统一入口点。根据命令行参数选择三种运行模式之一：
+修改日期: 2026-05-29
+功能描述: Code Whale 统一入口点。根据命令行参数选择三种运行模式之一：
           1) 无参数          → 启动桌面 GUI（PySide6）
           2) --core          → 启动 JSONL 管道子进程模式（供 GUI 内部调用）
           3) 子命令(CLI)     → 启动命令行模式（chat/files/search/run/config/status）
 
-项目名: DeepSeek TUI
+项目名: Code Whale
 功能描述: 基于 DeepSeek API 的桌面 AI 编程助手，支持 GUI 与 CLI 双形态。
 """
 from __future__ import annotations
 
 import sys
 
-from deepseek_tui.app import run_app
-from deepseek_tui.cli import cli_main
-from deepseek_tui.core import run_core
+from code_whale.app import run_app
+from code_whale.cli import cli_main
+from code_whale.core import run_core
 
 
 def _is_core_mode() -> bool:

@@ -10,7 +10,7 @@ __pycache__/
 dist/
 build/
 *.spec
-!DeepSeekTUI.spec
+!CodeWhale.spec
 .pytest_cache/
 .vscode/
 .idea/
@@ -24,3 +24,6 @@ Thumbs.db
 .env.*
 *.toml
 !pyproject.toml
+settings.json
+.trae/
+.code-whale/

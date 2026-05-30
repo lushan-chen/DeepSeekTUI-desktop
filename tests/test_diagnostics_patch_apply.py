@@ -1,22 +1,22 @@
-from deepseek_tui import config as config_module
-from deepseek_tui import config_provider
-from deepseek_tui.config import AppConfig
-from deepseek_tui.diagnostics import build_diagnostic_report
-from deepseek_tui.patch_apply import apply_patch_text
+﻿from code_whale import config as config_module
+from code_whale import config_provider
+from code_whale.config import AppConfig
+from code_whale.diagnostics import build_diagnostic_report
+from code_whale.patch_apply import apply_patch_text
 
 
 def test_doctor_report_is_local_and_redacted(monkeypatch, tmp_path):
-    terminal_config = tmp_path / ".deepseek" / "config.toml"
+    terminal_config = tmp_path / ".Code Whale" / "config.toml"
     terminal_config.parent.mkdir(parents=True)
     terminal_config.write_text('api_key = "secret-value"\n', encoding="utf-8")
     monkeypatch.setattr(config_module, "TERMINAL_CONFIG_PATH", terminal_config)
     monkeypatch.setattr(config_provider.config_module, "TERMINAL_CONFIG_PATH", terminal_config)
-    monkeypatch.delenv("DEEPSEEK_API_KEY", raising=False)
+    monkeypatch.delenv("CODE_WHALE_API_KEY", raising=False)
 
     report = build_diagnostic_report(AppConfig(api_key="secret-value"), tmp_path)
     text = "\n".join(report.lines)
 
-    assert "DeepSeek TUI Doctor" in text
+    assert "Code Whale Doctor" in text
     assert "secret-value" not in text
 
 

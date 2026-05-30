@@ -1,4 +1,4 @@
-from deepseek_tui.slash_commands import parse_slash_command
+﻿from code_whale.slash_commands import parse_slash_command
 
 
 def test_parse_slash_command_with_args():

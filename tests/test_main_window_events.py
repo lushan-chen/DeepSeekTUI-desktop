@@ -4,7 +4,7 @@ os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
 from PySide6.QtWidgets import QApplication
 
-from deepseek_tui.ui.main_window import MainWindow
+from code_whale.ui.main_window import MainWindow
 
 
 def _app():
@@ -36,6 +36,9 @@ class FakeRightPanel:
 
     def show_terminal(self) -> None:
         self.calls.append(("show_terminal",))
+
+    def clear_steps(self) -> None:
+        self.calls.append(("clear_steps",))
 
 
 def test_patch_preview_auto_accept_sends_apply_patch():
@@ -119,7 +122,7 @@ class FakeLabel:
 
 
 class FakeConfig:
-    model = "deepseek-v4-pro"
+    model = "Code Whale-v4-pro"
 
 
 def _fake_window_for_workspace_tests():
@@ -136,6 +139,7 @@ def _fake_window_for_workspace_tests():
     window.chat_panel = FakeChatPanel()
     window._status_model = FakeLabel()
     window._status_cwd = FakeLabel()
+    window._status_tokens = FakeLabel()
     window.statusBar = lambda: FakeStatusBar()
     return window
 

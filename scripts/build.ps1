@@ -3,6 +3,6 @@ $ErrorActionPreference = "Stop"
 $Root = Split-Path -Parent $PSScriptRoot
 Set-Location $Root
 
-python -m PyInstaller .\DeepSeekTUI.spec --noconfirm --clean
+python -m PyInstaller .\CodeWhale.spec --noconfirm --clean
 
-Write-Host "Built dist\DeepSeekTUI\DeepSeekTUI.exe"
+Write-Host "Built dist\CodeWhale\CodeWhale.exe"

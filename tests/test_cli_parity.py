@@ -1,21 +1,21 @@
-import json
+﻿import json
 
 import pytest
 
-from deepseek_tui import cli
-from deepseek_tui import config as config_module
-from deepseek_tui import config_provider
+from code_whale import cli
+from code_whale import config as config_module
+from code_whale import config_provider
 
 
 def _isolate(monkeypatch, tmp_path):
-    terminal_config = tmp_path / ".deepseek" / "config.toml"
-    terminal_settings = tmp_path / "appdata" / "deepseek" / "settings.toml"
+    terminal_config = tmp_path / ".Code Whale" / "config.toml"
+    terminal_settings = tmp_path / "appdata" / "Code Whale" / "settings.toml"
     monkeypatch.setattr(config_module, "TERMINAL_CONFIG_PATH", terminal_config)
     monkeypatch.setattr(config_module, "TERMINAL_UI_SETTINGS_PATH", terminal_settings)
     monkeypatch.setattr(config_provider.config_module, "TERMINAL_CONFIG_PATH", terminal_config)
     monkeypatch.setattr(config_provider.config_module, "TERMINAL_UI_SETTINGS_PATH", terminal_settings)
     monkeypatch.setenv("APPDATA", str(tmp_path / "appdata"))
-    monkeypatch.delenv("DEEPSEEK_API_KEY", raising=False)
+    monkeypatch.delenv("CODE_WHALE_API_KEY", raising=False)
     return terminal_config
 
 
@@ -38,17 +38,17 @@ def test_cli_auth_set_get_list_redacts_secret(monkeypatch, tmp_path, capsys):
     out = capsys.readouterr().out
 
     assert "secret-value" not in out
-    assert "deepseek: set" in out
+    assert "Code Whale: set" in out
     assert "api_key = <set>" in out
 
 
 def test_cli_model_and_sandbox_json(capsys):
-    assert cli.cli_main(["--provider", "nvidia-nim", "model", "resolve", "deepseek-v4-pro", "--json"]) == 0
+    assert cli.cli_main(["--provider", "nvidia-nim", "model", "resolve", "Code Whale-v4-pro", "--json"]) == 0
     model_data = json.loads(capsys.readouterr().out)
-    assert model_data["resolved"] == "deepseek-ai/deepseek-v4-pro"
+    assert model_data["resolved"] == "Code Whale-ai/Code Whale-v4-pro"
 
     assert cli.cli_main(["--provider", "nvidia-nim", "models"]) == 0
-    assert "deepseek-ai/deepseek-v4-pro" in capsys.readouterr().out
+    assert "Code Whale-ai/Code Whale-v4-pro" in capsys.readouterr().out
 
     assert cli.cli_main(["sandbox", "check", "Get-ChildItem", "--json"]) == 0
     sandbox_data = json.loads(capsys.readouterr().out)

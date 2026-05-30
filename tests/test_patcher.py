@@ -1,7 +1,7 @@
-import pytest
+﻿import pytest
 
-from deepseek_tui.patcher import PatchManager
-from deepseek_tui.workspace import Workspace
+from code_whale.patcher import PatchManager
+from code_whale.workspace import Workspace
 
 
 def test_patch_preview_does_not_write_until_apply(tmp_path):

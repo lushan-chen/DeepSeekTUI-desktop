@@ -1,10 +1,10 @@
-import os
+﻿import os
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
 from PySide6.QtWidgets import QApplication
 
-from deepseek_tui.ui.core_bridge import CoreBridge
+from code_whale.ui.core_bridge import CoreBridge
 
 
 def _app():

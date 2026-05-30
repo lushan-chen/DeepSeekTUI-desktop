@@ -1,8 +1,8 @@
-from pathlib import Path
+﻿from pathlib import Path
 
 import pytest
 
-from deepseek_tui.workspace import Workspace, is_text_file
+from code_whale.workspace import Workspace, is_text_file
 
 
 def test_workspace_lists_and_filters(tmp_path):

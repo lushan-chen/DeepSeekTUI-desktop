@@ -1,17 +1,17 @@
-from pathlib import Path
+﻿from pathlib import Path
 
-from deepseek_tui import config as config_module
-from deepseek_tui import config_provider
-from deepseek_tui.auth import clear_key, key_state, list_key_states, set_key
-from deepseek_tui.model_registry import list_models, resolve_model
-from deepseek_tui.session_store import create_session, fork_session, list_sessions, load_session
+from code_whale import config as config_module
+from code_whale import config_provider
+from code_whale.auth import clear_key, key_state, list_key_states, set_key
+from code_whale.model_registry import list_models, resolve_model
+from code_whale.session_store import create_session, fork_session, list_sessions, load_session
 
 
 def _isolate_terminal_config(monkeypatch, tmp_path):
-    terminal_config = tmp_path / ".deepseek" / "config.toml"
+    terminal_config = tmp_path / ".Code Whale" / "config.toml"
     monkeypatch.setattr(config_module, "TERMINAL_CONFIG_PATH", terminal_config)
     monkeypatch.setattr(config_provider.config_module, "TERMINAL_CONFIG_PATH", terminal_config)
-    monkeypatch.delenv("DEEPSEEK_API_KEY", raising=False)
+    monkeypatch.delenv("CODE_WHALE_API_KEY", raising=False)
     monkeypatch.delenv("NVIDIA_NIM_API_KEY", raising=False)
     return terminal_config
 
@@ -19,22 +19,22 @@ def _isolate_terminal_config(monkeypatch, tmp_path):
 def test_auth_set_get_clear_does_not_expose_secret(monkeypatch, tmp_path):
     _isolate_terminal_config(monkeypatch, tmp_path)
 
-    set_key("deepseek", "secret-value")
-    configured, source = key_state("deepseek")
+    set_key("Code Whale", "secret-value")
+    configured, source = key_state("Code Whale")
 
     assert configured
     assert "secret-value" not in source
-    assert any(row[0] == "deepseek" and row[1] for row in list_key_states())
+    assert any(row[0] == "Code Whale" and row[1] for row in list_key_states())
 
-    assert clear_key("deepseek")
-    assert not key_state("deepseek")[0]
+    assert clear_key("Code Whale")
+    assert not key_state("Code Whale")[0]
 
 
 def test_model_resolve_provider_alias():
-    resolved = resolve_model("deepseek-v4-pro", "nvidia-nim")
+    resolved = resolve_model("Code Whale-v4-pro", "nvidia-nim")
 
-    assert resolved.resolved == "deepseek-ai/deepseek-v4-pro"
-    assert "deepseek-ai/deepseek-v4-pro" in list_models("nvidia-nim")
+    assert resolved.resolved == "Code Whale-ai/Code Whale-v4-pro"
+    assert "Code Whale-ai/Code Whale-v4-pro" in list_models("nvidia-nim")
 
 
 def test_session_create_load_fork(monkeypatch, tmp_path):

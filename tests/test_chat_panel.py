@@ -1,13 +1,13 @@
-import os
+﻿import os
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
 from PySide6.QtWidgets import QApplication
 
-from deepseek_tui.ui.right_panel import RightPanel
-from deepseek_tui.ui.chat_panel import ChatPanel
-from deepseek_tui.ui.project_panel import ProjectPanel
-from deepseek_tui.ui.right_panel import _render_diff_html
+from code_whale.ui.right_panel import RightPanel
+from code_whale.ui.chat_panel import ChatPanel
+from code_whale.ui.project_panel import ProjectPanel
+from code_whale.ui.right_panel import _render_diff_html
 
 
 def _app():
@@ -16,7 +16,7 @@ def _app():
 
 def test_chat_panel_plan_execute_state():
     _app()
-    panel = ChatPanel("deepseek-v4-pro", "C:/work", "dark")
+    panel = ChatPanel("Code Whale-v4-pro", "C:/work", "dark")
 
     assert panel.current_mode() == "execute"
     assert not panel.execute_plan.isEnabled()
@@ -31,7 +31,7 @@ def test_chat_panel_plan_execute_state():
 
 def test_chat_panel_busy_preserves_plan_ready_state():
     _app()
-    panel = ChatPanel("deepseek-v4-pro", "C:/work", "dark")
+    panel = ChatPanel("Code Whale-v4-pro", "C:/work", "dark")
 
     panel.set_busy(True)
     panel.set_busy(False)
@@ -48,7 +48,7 @@ def test_chat_panel_busy_preserves_plan_ready_state():
 
 def test_chat_panel_switch_to_execute_requests_plan_execution():
     _app()
-    panel = ChatPanel("deepseek-v4-pro", "C:/work", "dark")
+    panel = ChatPanel("Code Whale-v4-pro", "C:/work", "dark")
     captured = []
     panel.execute_mode_requested.connect(lambda: captured.append(True))
 
@@ -61,7 +61,7 @@ def test_chat_panel_switch_to_execute_requests_plan_execution():
 
 def test_chat_panel_execute_mode_does_not_fire_without_ready_plan():
     _app()
-    panel = ChatPanel("deepseek-v4-pro", "C:/work", "dark")
+    panel = ChatPanel("Code Whale-v4-pro", "C:/work", "dark")
     captured = []
     panel.execute_mode_requested.connect(lambda: captured.append(True))
 
@@ -73,7 +73,7 @@ def test_chat_panel_execute_mode_does_not_fire_without_ready_plan():
 
 def test_chat_panel_send_emits_mode():
     _app()
-    panel = ChatPanel("deepseek-v4-pro", "C:/work", "dark")
+    panel = ChatPanel("Code Whale-v4-pro", "C:/work", "dark")
     captured = []
     panel.send_requested.connect(lambda text, mode: captured.append((text, mode)))
 
@@ -141,7 +141,7 @@ def test_right_panel_editor_only_previews_changes():
 
 def test_project_panel_double_click_file_emits_path():
     _app()
-    panel = ProjectPanel("C:/work", "deepseek-v4-pro")
+    panel = ProjectPanel("C:/work", "Code Whale-v4-pro")
     captured = []
     panel.file_open_requested.connect(captured.append)
 
